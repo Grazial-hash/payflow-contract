@@ -110,16 +110,18 @@ export const Error = {
    */
   324 : { message: "PauseExpired" },
   /**
-   * A batch subscription was given more plans than `MAX_BATCH_PLANS`.
+   * `subscribe_batch` was given more subscribers than
+   * `MAX_SUBSCRIBE_BATCH` (#473).
    */
   325 : { message: "BatchTooLarge" },
   /**
-   * A batch subscription was given no plans.
+   * `subscribe_batch` was given no subscribers (#473).
    */
   326 : { message: "EmptyBatch" },
   /**
    * `subscribe_at` was given a `start` before the current ledger timestamp
-   * or more than `MAX_START_OFFSET` (one year) after it.
+   * or more than `MAX_START_OFFSET` (one year) after it, or a `start_ledger`
+   * earlier than the current ledger sequence (#508).
    */
   327 : { message: "InvalidStart" },
   /**
@@ -240,17 +242,13 @@ export const Error = {
    */
   349 : { message: "InvalidDiscount" },
   /**
-   * A mandate is `PastDue` and its frozen grace window has elapsed without
-   * a successful charge (#34, #469). `charge` and `charge_extra` refuse to
-   * revive it; the lapse is finalised by `expire_past_due`, a repeated
-   * `mark_past_due` or `flag_failed_charge`.
+   * A mandate has entered the `PastDue` lifecycle state: it has missed a
+   * charge and the subscriber's vault balance is too low to settle it (#34).
    */
   350 : { message: "MandatePastDue" },
   /**
-   * `mark_past_due` was called on a mandate that is not currently due,
-   * whose vault balance is sufficient to cover the charge, or on a
-   * `PastDue` mandate whose grace window has not elapsed; or
-   * `expire_past_due` ran before the grace window elapsed (#34, #469).
+   * `mark_past_due` was called on a mandate that is not currently due, or
+   * whose vault balance is sufficient to cover the charge (#34).
    */
   351 : { message: "NotPastDue" },
   /**
@@ -343,7 +341,21 @@ export const Error = {
   /**
    * The pending fee change has not reached its `effective_at` ledger (#426).
    */
-  371 : { message: "FeeNotEffective" }
+  371 : { message: "FeeNotEffective" },
+  /**
+   * `charge` was attempted before the mandate's activation ledger (#508).
+   */
+  372 : { message: "NotYetActive" },
+  /**
+   * A new subscription was rejected because the plan's expiry ledger has
+   * been reached (#479). Mandates opened before the expiry are unaffected
+   * and keep charging.
+   */
+  373 : { message: "PlanExpired" },
+  /**
+   * `subscribe_batch` was given the same subscriber more than once (#473).
+   */
+  374 : { message: "DuplicateSubscriber" }
 }
 
 /**
@@ -491,6 +503,13 @@ export interface Mandate {
    * `amount` already equals the per-seat price multiplied by this value.
    */
   seats: number;
+  /**
+   * First ledger sequence at which this mandate may be charged (#508).
+   * `None` means the mandate was active from creation. A mandate with a
+   * future activation ledger rejects `charge` with `NotYetActive` before
+   * that ledger, and emits `MandateActivated` on its first settled charge.
+   */
+  start_ledger: number | null;
   /**
    * Current lifecycle state of the mandate.
    */
@@ -1141,6 +1160,21 @@ export interface SubscribedEvent {
      * Minimum number of billing periods frozen into this mandate.
      */
     minimum_commitment?: number;
+    /**
+     * First ledger sequence at which the mandate may be charged (#508), or
+     * `None` when the mandate is active from creation.
+     */
+    start_ledger?: number | null;
+    /**
+     * Free trial length in seconds frozen from the plan (#217). `0` means no
+     * trial, so `next_charge` equals the start time.
+     */
+    trial_period_secs?: bigint;
+    /**
+     * One-time setup fee frozen from the plan (#217), added to the first
+     * charge. `0` means none.
+     */
+    setup_fee?: bigint;
   };
 }
 
@@ -1602,10 +1636,6 @@ export interface MandateUpdatedEvent {
 
 /**
  * Emitted when a past-due mandate is cancelled after the grace period (#34).
- *
- * Published by `expire_past_due`, and also by `mark_past_due` or
- * `flag_failed_charge` when the frozen grace window has already elapsed
- * (#469). It is followed by `Cancelled`.
  */
 export interface PastDueExpiredEvent {
   name: "PastDueExpired";
@@ -1636,6 +1666,65 @@ export interface ProtocolPausedEvent {
      * Admin account that paused mandate creation.
      */
     admin: string;
+  };
+}
+
+/**
+ * Emitted when a subscriber upgrades a mandate onto another plan via
+ * `upgrade_mandate` (or `upgrade`).
+ *
+ * `credit` is the prorated credit collected for the unused part of the
+ * current billing period and applied to the new plan. It is zero for a
+ * downgrade or when the prorated share truncates to zero. `credit_amount`
+ * carries the same value for consumers that name the field in full.
+ */
+export interface MandateUpgradedEvent {
+  name: "MandateUpgraded";
+  data: {
+    /**
+     * ID of the upgraded mandate.
+     */
+    mandate_id: bigint;
+    /**
+     * Subscriber who upgraded.
+     */
+    subscriber: string;
+    /**
+     * Merchant receiving payment under the mandate.
+     */
+    merchant: string;
+    /**
+     * Previous plan ID.
+     */
+    old_plan_id?: bigint;
+    /**
+     * New plan ID.
+     */
+    new_plan_id?: bigint;
+    /**
+     * The price the mandate paid per period before the upgrade.
+     */
+    old_amount?: bigint;
+    /**
+     * The price the mandate pays per period from the upgrade on.
+     */
+    new_amount?: bigint;
+    /**
+     * Prorated credit collected now and applied to the new plan.
+     */
+    credit?: bigint;
+    /**
+     * Same value as `credit`, named in full.
+     */
+    credit_amount?: bigint;
+    /**
+     * The new plan's period, in seconds.
+     */
+    period?: bigint;
+    /**
+     * When the next charge falls due. The upgrade does not move it.
+     */
+    next_charge?: bigint;
   };
 }
 
@@ -1692,6 +1781,33 @@ export interface DiscountAttachedEvent {
      * Number of charges for which the discount applies.
      */
     discount_charges?: number;
+  };
+}
+
+/**
+ * Emitted once, on the first settled charge of a mandate created with a
+ * future activation ledger (#508). Mandates created without one are active
+ * from creation and never emit this event.
+ */
+export interface MandateActivatedEvent {
+  name: "MandateActivated";
+  data: {
+    /**
+     * ID of the activated mandate.
+     */
+    mandate_id: bigint;
+    /**
+     * Account of the subscriber.
+     */
+    subscriber: string;
+    /**
+     * Ledger sequence at which the mandate was scheduled to activate.
+     */
+    start_ledger?: number;
+    /**
+     * Ledger sequence in which the activating charge settled.
+     */
+    ledger?: number;
   };
 }
 
@@ -1772,48 +1888,12 @@ export interface MaxChargesChangedEvent {
 }
 
 /**
- * Emitted when a mandate enters its grace period after a failed charge (#469).
- *
- * The grace period starts when `mark_past_due` moves a due, unpaid mandate to
- * `PastDue` and the mandate has a non-zero frozen grace window. A successful
- * `charge` before `expires_at` restores `Active`; otherwise the mandate is
- * cancelled once the window closes.
- */
-export interface GracePeriodStartedEvent {
-  name: "GracePeriodStarted";
-  data: {
-    /**
-     * ID of the mandate in its grace period.
-     */
-    mandate_id: bigint;
-    /**
-     * Merchant owed the missed charge.
-     */
-    merchant: string;
-    /**
-     * Subscriber who can still top up and settle the charge.
-     */
-    subscriber: string;
-    /**
-     * Unix seconds when the mandate was marked past due.
-     */
-    past_due_since?: bigint;
-    /**
-     * Frozen grace window in seconds. Zero never emits this event.
-     */
-    grace_period_secs?: bigint;
-    /**
-     * Unix seconds when the grace period ends and cancellation is allowed.
-     */
-    expires_at?: bigint;
-  };
-}
-
-/**
  * Emitted when a mandate's ownership moves from one subscriber to another via
- * `propose_mandate_owner` / `accept_mandate_owner`. Future charges are debited
- * from the new subscriber's vault; all frozen mandate terms and the merchant
- * index are unchanged.
+ * `propose_mandate_owner` / `accept_mandate_owner`, or in one call via
+ * `transfer_mandate` (#471). Future charges are debited from the new
+ * subscriber's vault; the mandate's history, its frozen terms and the merchant
+ * index are unchanged. An unused one-off charge authorization does not carry
+ * over. Preceded by a `MandateUpdated` with the full mandate.
  */
 export interface MandateTransferredEvent {
   name: "MandateTransferred";
@@ -1945,5 +2025,5 @@ export interface ContractHealth {
    */
   version: string;
 }
-    export type ContractEvent = ChargedEvent | RefundedEvent | UpgradedEvent | CancelledEvent | FeePendingEvent | SubscribedEvent | ChargeFailedEvent | ExtraChargedEvent | FeeActivatedEvent | MandateEndedEvent | PauseChangedEvent | ReferralPaidEvent | SeatsChangedEvent | ChargeReceiptEvent | MarkedPastDueEvent | PartialChargeEvent | UsageReportedEvent | ChargeUpcomingEvent | MandateDeletedEvent | MandateUpdatedEvent | PastDueExpiredEvent | ProtocolPausedEvent | OperatorChangedEvent | ContractUpgradedEvent | DiscountAttachedEvent | MandateCancelledEvent | MandateCompletedEvent | ProtocolUnpausedEvent | MaxChargesChangedEvent | GracePeriodStartedEvent | MandateTransferredEvent | ProtocolPauseChangedEvent | ExtraChargeCapChangedEvent | ChargeBatchLimitChangedEvent | CommittedRevenueChangedEvent;
+    export type ContractEvent = ChargedEvent | RefundedEvent | UpgradedEvent | CancelledEvent | FeePendingEvent | SubscribedEvent | ChargeFailedEvent | ExtraChargedEvent | FeeActivatedEvent | MandateEndedEvent | PauseChangedEvent | ReferralPaidEvent | SeatsChangedEvent | ChargeReceiptEvent | MarkedPastDueEvent | PartialChargeEvent | UsageReportedEvent | ChargeUpcomingEvent | MandateDeletedEvent | MandateUpdatedEvent | PastDueExpiredEvent | ProtocolPausedEvent | MandateUpgradedEvent | OperatorChangedEvent | ContractUpgradedEvent | DiscountAttachedEvent | MandateActivatedEvent | MandateCancelledEvent | MandateCompletedEvent | ProtocolUnpausedEvent | MaxChargesChangedEvent | MandateTransferredEvent | ProtocolPauseChangedEvent | ExtraChargeCapChangedEvent | ChargeBatchLimitChangedEvent | CommittedRevenueChangedEvent;
     
