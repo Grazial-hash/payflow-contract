@@ -209,6 +209,16 @@ Emitted when a merchant changes a plan's one-time setup fee (#217). Only mandate
 | `plan_id` | `u64` | yes | Plan whose setup fee changed. |
 | `setup_fee` | `i128` |  | New one-time setup fee in the token's smallest unit. `0` disables it. |
 
+### `PlanSoftDeleted` (`plan_soft_deleted`)
+
+Emitted when a merchant soft-deletes a plan (#218): the plan stops taking new subscribers and cannot be reactivated, while its record stays readable for existing mandates and history. Existing mandates keep charging.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `merchant` | `Address` | yes | Merchant that owned the plan. |
+| `plan_id` | `u64` | yes | Plan that was soft-deleted. |
+| `reason` | `String` |  | Merchant-supplied reason for retiring the plan. |
+
 ### `PlanStatusChanged` (`plan_status_changed`)
 
 Emitted when a merchant activates or deactivates a plan.
@@ -885,6 +895,14 @@ Emitted when a subscriber designates, replaces or removes the operator allowed t
 | `subscriber` | `Address` | yes | Subscriber whose operator changed. |
 | `operator` | `Option<Address>` |  | New operator, or `None` when the subscriber removed it. |
 
+### `PausedEvent` (`paused_event`)
+
+Emitted when the admin activates the emergency pause (#204). While paused, debits are blocked but subscriber withdrawals stay allowed.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `admin` | `Address` | yes | Admin that activated the pause. |
+
 ### `RecoveryCancelled` (`recovery_cancelled`)
 
 Emitted when the current vault owner cancels a pending recovery during its delay (#506).
@@ -911,13 +929,6 @@ Emitted when the configured recovery addresses start transferring vault ownershi
 | `owner` | `Address` | yes | Current vault owner at the time the recovery started. |
 | `new_owner` | `Address` | yes | Address that will become the vault owner when the recovery completes. |
 | `execute_after` | `u64` |  | Unix timestamp in seconds after which the recovery can complete. |
-### `PausedEvent` (`paused_event`)
-
-Emitted when the admin activates the emergency pause (#204). While paused, debits are blocked but subscriber withdrawals stay allowed.
-
-| Field | Type | Topic | Description |
-| --- | --- | --- | --- |
-| `admin` | `Address` | yes | Admin that activated the pause. |
 
 ### `ReserveSet` (`reserve_set`)
 

@@ -47,6 +47,7 @@ fn every_error_code_is_in_the_vault_range() {
         (Error::DuplicateRecoverySigner, 42),
         (Error::NoPendingRecovery, 43),
         (Error::RecoveryDelayNotElapsed, 44),
+        (Error::SubscriptionAlreadySet, 45),
     ];
 
     let mut seen = std::vec::Vec::new();

@@ -140,6 +140,7 @@ declare -A allowlist_plan_registry=(
     [plan_metadata]=1  # view (#474)
     [get_plan_template]=1  # view (#470)
     [next_plan_template_id]=1  # view (#470)
+    [plan_tombstone]=1  # view (#218)
     [health]=1  # view
     [next_plan_id]=1
     [admin]=1

@@ -141,6 +141,10 @@ pub enum Error {
     /// `complete_recovery` was called before the configured delay elapsed,
     /// the window in which the current owner may still cancel (#506).
     RecoveryDelayNotElapsed = 244,
+    /// `set_subscription` was called after the subscription contract was
+    /// already configured. The pointer is fixed once set so the admin cannot
+    /// redirect debits to another contract (#212).
+    SubscriptionAlreadySet = 245,
 }
 
 impl From<Error> for ErrorCode {
